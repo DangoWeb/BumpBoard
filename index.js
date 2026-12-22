@@ -106,13 +106,18 @@ client.on('interactionCreate', async interaction => {
             if (batch.size === 0) break;
             const userMsgs = batch.filter(m => m.author.id === targetUser.id);
             userMsgs.forEach(msg => {
+                const embedText = (msg.embeds || []).map(embed => embed.description || '').join('\n');
+                const embedMentionIds = [...new Set([...embedText.matchAll(/<@!?([0-9]+)>/g)].map(match => match[1]))];
+                const hasBumpSuccessEmbed = embedText.includes('Thanks for bumping our server! Next ping in 2 hours.') && embedMentionIds.length > 0;
+                const mentionedUserIds = hasBumpSuccessEmbed ? embedMentionIds : [...msg.mentions.users.keys()];
+                if (!mentionedUserIds.length) return;
                 const bumpTime = (new Date(msg.createdTimestamp)).toISOString();
-                msg.mentions.users.forEach(mentioned => {
-                    const entry = (leaderboard[mentioned.id] && (typeof leaderboard[mentioned.id] === 'object')) ? leaderboard[mentioned.id] : ((db.leaderboard[mentioned.id] && (typeof db.leaderboard[mentioned.id] !== 'object') && Number.isFinite(db.leaderboard[mentioned.id])) ? { count: db.leaderboard[mentioned.id], first: null, last: null, inServer: null } : { count: 0, first: null, last: null, inServer: null });
+                mentionedUserIds.forEach(userId => {
+                    const entry = (leaderboard[userId] && (typeof leaderboard[userId] === 'object')) ? leaderboard[userId] : ((db.leaderboard[userId] && (typeof db.leaderboard[userId] !== 'object') && Number.isFinite(db.leaderboard[userId])) ? { count: db.leaderboard[userId], first: null, last: null, inServer: null } : { count: 0, first: null, last: null, inServer: null });
                     entry.count += 1;
                     entry.last = entry.last || bumpTime;
                     entry.first = bumpTime;
-                    leaderboard[mentioned.id] = entry;
+                    leaderboard[userId] = entry;
                 });
             });
             fetchedCount += batch.size;
@@ -198,13 +203,26 @@ client.on('interactionCreate', async interaction => {
 });
 
 client.on('messageCreate', async msg => {
-    if (!msg || !msg.author.id || !msg.guildId || !msg.channelId || !msg.mentions || !msg.mentions.users || !msg.mentions.users.size || !process.env.GUILD_ID || !db || !db.channel || !db.user) return;
+    if (!msg || !msg.author.id || !msg.guildId || !msg.channelId || !process.env.GUILD_ID || !db || !db.channel || !db.user) return;
     if (msg.guildId !== process.env.GUILD_ID) return;
     if (msg.channelId !== db.channel) return;
     if (msg.author.id !== db.user) return;
+    const bumpEmbedText = (msg.embeds || []).map(embed => embed.description || '').join('\n');
+    const embedMentionIds = [...new Set([...bumpEmbedText.matchAll(/<@!?([0-9]+)>/g)].map(match => match[1]))];
+    const hasBumpSuccessEmbed = bumpEmbedText.includes('Thanks for bumping our server! Next ping in 2 hours.') && embedMentionIds.length > 0;
+    const mentionedUserIds = hasBumpSuccessEmbed ? embedMentionIds : [...(msg.mentions?.users?.keys() || [])];
+    if (!mentionedUserIds.length) return;
+    const mentionedUsers = (await Promise.all(mentionedUserIds.map(async userId => {
+        try {
+            return await msg.guild.members.fetch(userId);
+        } catch {
+            return null;
+        };
+    }))).filter(Boolean).map(member => member.user);
+    if (!mentionedUsers.length) return;
     const now = (new Date(msg.createdTimestamp)).toISOString();
     if (!db.leaderboard) db.leaderboard = {};
-    msg.mentions.users.forEach(mentioned => {
+    mentionedUsers.forEach(mentioned => {
         const entry = (db.leaderboard[mentioned.id] && (typeof db.leaderboard[mentioned.id] === 'object')) ? db.leaderboard[mentioned.id] : ((db.leaderboard[mentioned.id] && (typeof db.leaderboard[mentioned.id] !== 'object') && Number.isFinite(db.leaderboard[mentioned.id])) ? { count: db.leaderboard[mentioned.id], first: null, last: null, inServer: null } : { count: 0, first: null, last: null, inServer: null });
         entry.count += 1;
         entry.first = entry.first || now;
@@ -219,8 +237,8 @@ client.on('messageCreate', async msg => {
             console.warn('Failed to add reaction:', e);
         };
     };
-    const bumpCount = msg.mentions.users.map(mentioned => (db.leaderboard[mentioned.id] && db.leaderboard[mentioned.id].count) || 0).reduce((a, b) => a + b, 0);
-    const replyText = `🔼 ${msg.mentions.users.map(u => `<@${u.id}>`).join(', ')}'s total bumps are now: **${bumpCount}**`;
+    const bumpCount = mentionedUsers.map(mentioned => (db.leaderboard[mentioned.id] && db.leaderboard[mentioned.id].count) || 0).reduce((a, b) => a + b, 0);
+    const replyText = `🔼 ${mentionedUsers.map(u => `<@${u.id}>`).join(', ')}'s total bumps are now: **${bumpCount}**`;
     await msg.reply(replyText);
     if (bumpCount % 100 === 0) {
         const sentMsg = await msg.channel.messages.fetch({ limit: 1 }).then(messages => messages.first());
